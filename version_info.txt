@@ -1,0 +1,30 @@
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    (1,3,5,0),
+    (1,3,5,0),
+    0x040904b0,
+    0x00000000
+  ),
+  kids=[
+    StringFileInfo(
+      (
+        StringTable(
+          u'080404b0',
+          (
+            StringStruct(u'CompanyName', u'ITGeeker技术奇客'),
+            StringStruct(u'FileDescription', u'ITGeeker Industry Widget'),
+            StringStruct(u'FileVersion', u'1.3.5.0'),
+            StringStruct(u'InternalName', u'ITGeekerIndustryWidget'),
+            StringStruct(u'OriginalFilename', u'ITGeekerIndustryWidget.exe'),
+            StringStruct(u'ProductName', u'ITGeeker Industry Widget'),
+            StringStruct(u'ProductVersion', u'1.3.5.0'),
+            StringStruct(u'LegalCopyright', u'Copyright (c) 2024 ITGeeker技术奇客'),
+            StringStruct(u'LegalTrademarks', u'https://www.itgeeker.net'),
+            StringStruct(u'URLInfoAbout', u'https://www.itgeeker.net')
+          )
+        ),
+      )
+    ),
+    VarFileInfo([VarStruct(u'Translation', [2052, 1200])])
+  ]
+)
