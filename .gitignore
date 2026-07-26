@@ -5,6 +5,8 @@
 implementation_plan_*.md
 CLAUDE.md
 openwiki/
+/doc/
+tests/
 
 #js
 node_modules
