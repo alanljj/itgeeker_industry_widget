@@ -23,6 +23,7 @@ __pycache__/
 .pyenv/
 .pytest_cache/
 *.spec
+!ITGeekerIndustryWidget.spec
 *使用说明*.md
 *推广介绍*.md
 *更新日志*.md

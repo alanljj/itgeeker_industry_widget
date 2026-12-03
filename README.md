@@ -130,7 +130,7 @@ API 节点与超时配置。修改后下次启动或下一次拉取时生效，�
 
 ## 打包成 Windows EXE
 
-推荐使用仓库自带的 `build.py`，它会先清理旧的 `build\` 与 `dist\` 目录，再调用 PyInstaller：
+推荐使用仓库自带的 `build.py`，它会自动保留 `dist\` 中上一版本的 EXE（按嵌入式版本号重命名为 `ITGeekerIndustryWidget_v<版本号>.exe`），清理 `build\` 临时目录后再调用 PyInstaller：
 
 ```powershell
 python build.py
@@ -142,7 +142,7 @@ python build.py
 pyinstaller --noconfirm --clean ITGeekerIndustryWidget.spec
 ```
 
-打包完成后产物在 `dist\ITGeekerIndustryWidget.exe`，是单文件、可双击、无控制台窗口的桌面程序。右键查看「属性 → 详细信息」可看到 `version_info.txt` 中的版本、公司名、官网等元数据。
+打包完成后新产物在 `dist\ITGeekerIndustryWidget.exe`（历史版本会以 `ITGeekerIndustryWidget_v<版本号>.exe` 保留在 `dist\` 目录中），是单文件、可双击、无控制台窗口的桌面程序。右键查看「属性 → 详细信息」可看到 `version_info.txt` 中的版本、公司名、官网等元数据。
 
 > 默认仓库打包出的 `ITGeekerIndustryWidget.exe` 未做数字签名，部分杀软可能误报。建议优先确认下载来源，或按本文档自行从源码本地构建；如确需在企业内部分发，建议为产物配置代码签名证书后再行分发，避免简单地把杀软告警当成误报忽略。
 
