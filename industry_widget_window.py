@@ -163,10 +163,25 @@ def clamp_font_size(size: int | float | None) -> int:
     return max(FONT_SIZE_MIN, min(FONT_SIZE_MAX, val))
 
 
+class _TopmostDialog(QDialog):
+    """在父窗口置顶时同步置顶并激活到前台，避免 Windows 下对话框被置顶主窗口遮挡。"""
+
+    def __init__(self, parent: QWidget | None = None):
+        super().__init__(parent)
+        if parent is None or bool(parent.windowFlags() & Qt.WindowStaysOnTopHint):
+            self.setWindowFlags(self.windowFlags() | Qt.WindowStaysOnTopHint)
+
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not event.spontaneous():
+            self.raise_()
+            self.activateWindow()
+
+
 # ══════════════════════════════════════════════════════════════
 # 设置对话框
 # ══════════════════════════════════════════════════════════════
-class SettingsDialog(QDialog):
+class SettingsDialog(_TopmostDialog):
     def __init__(
         self,
         current_top_n: int,
@@ -271,7 +286,7 @@ class SettingsDialog(QDialog):
 # ══════════════════════════════════════════════════════════════
 # 成分股查询对话框
 # ══════════════════════════════════════════════════════════════
-class StockListDialog(QDialog):
+class StockListDialog(_TopmostDialog):
     """显示行业成分股列表的对话框，异步加载，支持导出 CSV。"""
 
     def __init__(self, industry_name: str, industry_code: str, parent: QWidget | None = None):
@@ -535,8 +550,8 @@ class IndustryWidget(QWidget):
         header_font = QFont("Microsoft YaHei", header_font_pt, QFont.Weight.Bold)
         fm_header = QFontMetrics(header_font)
         header_h = max(20, fm_header.height() + 4)
-        header_y = main_y_offset + 3
-        rows_top = header_y + header_h + 12
+        header_y = main_y_offset + 12
+        rows_top = header_y + header_h + 8
 
         bottom_margin = 8
         inner_bottom_pad = 12
@@ -1290,10 +1305,9 @@ class IndustryWidget(QWidget):
 
     # ── 关于对话框 ────────────────────────────────────────────
     def show_about(self) -> None:
-        dlg = QDialog(self)
+        dlg = _TopmostDialog(self)
         dlg.setWindowTitle("关于")
         dlg.setFixedSize(320, 180)
-        dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowStaysOnTopHint)
 
         layout = QVBoxLayout()
         layout.setSpacing(10)
