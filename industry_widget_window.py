@@ -11,12 +11,15 @@ ITGeekerIndustryWidget 主窗口模块
 import sys
 import ctypes
 import datetime
-import winreg
-from PySide6.QtCore import Qt, QTimer, QPoint
-from PySide6.QtGui import QPainter, QColor, QFont, QPen, QBrush, QPainterPath, QCursor
+try:
+    import winreg
+except ImportError:
+    winreg = None  # type: ignore[assignment]
+from PySide6.QtCore import Qt, QTimer, QPoint, QRect, QRectF
+from PySide6.QtGui import QPainter, QColor, QFont, QFontMetrics, QPen, QBrush, QPainterPath, QCursor
 from PySide6.QtWidgets import (
     QWidget, QMenu, QInputDialog, QDialog, QVBoxLayout, QHBoxLayout,
-    QLabel, QSpinBox, QSlider, QCheckBox, QPushButton, QApplication,
+    QLabel, QSpinBox, QSlider, QCheckBox, QComboBox, QPushButton, QApplication,
     QTableWidget, QTableWidgetItem, QHeaderView, QFileDialog, QMessageBox,
 )
 
@@ -25,7 +28,14 @@ from constants import (
     DEFAULT_TOP_N,
     DEFAULT_REFRESH_INTERVAL,
     DEFAULT_OPACITY,
+    DEFAULT_WINDOW_WIDTH,
+    WINDOW_MIN_WIDTH,
     WINDOW_MIN_HEIGHT,
+    DEFAULT_FONT_SIZE,
+    FONT_SIZE_MIN,
+    FONT_SIZE_MAX,
+    DEFAULT_FONT_WEIGHT,
+    FONT_WEIGHT_OPTIONS,
 )
 from async_workers import DataFetchWorker, StockFetchWorker
 from market_schedule import is_trading_time, get_market_status_text, format_last_fetch_time
@@ -89,6 +99,8 @@ from os.path import join  # noqa: E402
 
 def autostart_is_enabled() -> bool:
     """检查注册表中是否已注册开机自启。"""
+    if winreg is None:
+        return False
     try:
         key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _REG_KEY, 0, winreg.KEY_READ)
         value, _ = winreg.QueryValueEx(key, _APP_NAME)
@@ -102,6 +114,8 @@ def autostart_is_enabled() -> bool:
 
 def autostart_set(enabled: bool) -> bool:
     """写入或删除注册表开机自启项，返回操作是否成功。"""
+    if winreg is None:
+        return False
     try:
         key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, _REG_KEY, 0, winreg.KEY_SET_VALUE)
         if enabled:
@@ -118,6 +132,37 @@ def autostart_set(enabled: bool) -> bool:
         return False
 
 
+# ── 字体工具 ─────────────────────────────────────────────────
+_FONT_WEIGHT_MAP: dict[str, QFont.Weight] = {
+    "light": QFont.Weight.Light,
+    "normal": QFont.Weight.Normal,
+    "medium": QFont.Weight.Medium,
+    "demibold": QFont.Weight.DemiBold,
+    "bold": QFont.Weight.Bold,
+    "extrabold": QFont.Weight.ExtraBold,
+}
+
+
+def resolve_font_weight(weight_key: str | int | None) -> QFont.Weight:
+    """将配置中的字体粗细标识转换为 QFont.Weight。"""
+    if isinstance(weight_key, str):
+        return _FONT_WEIGHT_MAP.get(weight_key.lower(), _FONT_WEIGHT_MAP[DEFAULT_FONT_WEIGHT])
+    if isinstance(weight_key, int):
+        for w in _FONT_WEIGHT_MAP.values():
+            if int(w) == weight_key:
+                return w
+    return _FONT_WEIGHT_MAP[DEFAULT_FONT_WEIGHT]
+
+
+def clamp_font_size(size: int | float | None) -> int:
+    """限制字体大小在允许范围内。"""
+    try:
+        val = int(size)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        val = DEFAULT_FONT_SIZE
+    return max(FONT_SIZE_MIN, min(FONT_SIZE_MAX, val))
+
+
 # ══════════════════════════════════════════════════════════════
 # 设置对话框
 # ══════════════════════════════════════════════════════════════
@@ -127,14 +172,22 @@ class SettingsDialog(QDialog):
         current_top_n: int,
         current_opacity: int,
         current_autostart: bool = False,
+        current_font_size: int = DEFAULT_FONT_SIZE,
+        current_font_weight: str = DEFAULT_FONT_WEIGHT,
         parent: QWidget | None = None,
     ):
         super().__init__(parent)
         self.setWindowTitle("设置")
-        self.resize(300, 190)
+        self.resize(320, 260)
 
         self._top_n = current_top_n
         self._opacity = current_opacity
+        self._font_size = clamp_font_size(current_font_size)
+        self._font_weight = (
+            current_font_weight.lower()
+            if isinstance(current_font_weight, str) and current_font_weight.lower() in _FONT_WEIGHT_MAP
+            else DEFAULT_FONT_WEIGHT
+        )
 
         layout = QVBoxLayout()
         layout.setSpacing(10)
@@ -155,8 +208,36 @@ class SettingsDialog(QDialog):
         self.slider_op = QSlider(Qt.Horizontal)
         self.slider_op.setRange(50, 255)
         self.slider_op.setValue(self._opacity)
+        self.lbl_op_val = QLabel(str(self._opacity))
+        self.lbl_op_val.setFixedWidth(28)
+        self.lbl_op_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.slider_op.valueChanged.connect(lambda v: self.lbl_op_val.setText(str(v)))
         h2.addWidget(self.slider_op)
+        h2.addWidget(self.lbl_op_val)
         layout.addLayout(h2)
+
+        # 字体大小
+        h_font_size = QHBoxLayout()
+        h_font_size.addWidget(QLabel(f"字体大小({FONT_SIZE_MIN}-{FONT_SIZE_MAX}):"))
+        self.spin_font_size = QSpinBox()
+        self.spin_font_size.setRange(FONT_SIZE_MIN, FONT_SIZE_MAX)
+        self.spin_font_size.setValue(self._font_size)
+        self.spin_font_size.setSuffix(" pt")
+        h_font_size.addWidget(self.spin_font_size)
+        layout.addLayout(h_font_size)
+
+        # 字体粗细
+        h_font_weight = QHBoxLayout()
+        h_font_weight.addWidget(QLabel("字体粗细:"))
+        self.combo_font_weight = QComboBox()
+        selected_idx = 0
+        for idx, (key, label) in enumerate(FONT_WEIGHT_OPTIONS):
+            self.combo_font_weight.addItem(label, key)
+            if key == self._font_weight:
+                selected_idx = idx
+        self.combo_font_weight.setCurrentIndex(selected_idx)
+        h_font_weight.addWidget(self.combo_font_weight)
+        layout.addLayout(h_font_weight)
 
         # 开机自动启动
         self.chk_autostart = QCheckBox("随 Windows 开机自动启动")
@@ -176,8 +257,15 @@ class SettingsDialog(QDialog):
 
         self.setLayout(layout)
 
-    def get_settings(self) -> tuple[int, int, bool]:
-        return self.spin_n.value(), self.slider_op.value(), self.chk_autostart.isChecked()
+    def get_settings(self) -> tuple[int, int, bool, int, str]:
+        weight_key = self.combo_font_weight.currentData() or DEFAULT_FONT_WEIGHT
+        return (
+            self.spin_n.value(),
+            self.slider_op.value(),
+            self.chk_autostart.isChecked(),
+            self.spin_font_size.value(),
+            weight_key,
+        )
 
 
 # ══════════════════════════════════════════════════════════════
@@ -364,8 +452,15 @@ class IndustryWidget(QWidget):
         self._data_worker: DataFetchWorker | None = None
 
         self.always_on_top = True
-        self.top_n = self.settings.get("top_n", DEFAULT_TOP_N)
-        self.opacity = self.settings.get("opacity", DEFAULT_OPACITY)
+        self.top_n = max(1, min(50, int(self.settings.get("top_n", DEFAULT_TOP_N))))
+        self.opacity = max(50, min(255, int(self.settings.get("opacity", DEFAULT_OPACITY))))
+        self.font_size = clamp_font_size(self.settings.get("font_size", DEFAULT_FONT_SIZE))
+        raw_weight = self.settings.get("font_weight", DEFAULT_FONT_WEIGHT)
+        self.font_weight = (
+            raw_weight.lower()
+            if isinstance(raw_weight, str) and raw_weight.lower() in _FONT_WEIGHT_MAP
+            else DEFAULT_FONT_WEIGHT
+        )
 
         # 最后拉取时间 & 市场状态
         self.last_fetch_time: datetime.datetime | None = None
@@ -385,6 +480,7 @@ class IndustryWidget(QWidget):
             logger.debug("已从缓存恢复数据（top=%d, bottom=%d）", len(self.top_data), len(self.bottom_data))
 
         self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setMouseTracking(True)
         self.update_flags()
 
         self.timer = QTimer(self)
@@ -394,9 +490,25 @@ class IndustryWidget(QWidget):
 
         self._update_market_status()
         self._schedule_fetch()
-        self.update_size()
+
         self.drag_pos: QPoint | None = None
+        self._resize_edges: str = ""
+        self._resize_start_global: QPoint | None = None
+        self._resize_start_geo: QRect | None = None
         self._row_rects: list[tuple] = []
+
+        self._update_min_size()
+        saved_w = self.settings.get("window_width")
+        saved_h = self.settings.get("window_height")
+        if (
+            isinstance(saved_w, (int, float))
+            and isinstance(saved_h, (int, float))
+            and saved_w > 0
+            and saved_h > 0
+        ):
+            self.resize(max(self.minimumWidth(), int(saved_w)), max(self.minimumHeight(), int(saved_h)))
+        else:
+            self.update_size()
 
         screen = QApplication.primaryScreen()
         if screen:
@@ -407,17 +519,92 @@ class IndustryWidget(QWidget):
                 if 0 <= pos_x < screen_geo.width() and 0 <= pos_y < screen_geo.height():
                     self.move(pos_x, pos_y)
 
-    # ── 公共方法 ──────────────────────────────────────────────
-    def save_position(self) -> None:
+    # ── 布局度量与公共方法 ────────────────────────────────────
+    def _compute_layout_metrics(self) -> dict:
+        """统一计算各区域几何参数，保证绘制、缩放与命中检测一致。"""
+        bubble_font_pt = max(9, min(14, self.font_size))
+        bubble_font = QFont("Microsoft YaHei", bubble_font_pt, QFont.Weight.Bold)
+        fm_bubble = QFontMetrics(bubble_font)
+        bubble_x = 8
+        bubble_y = 2
+        bubble_w = max(84, fm_bubble.horizontalAdvance("行业板块") + 24)
+        bubble_h = max(24, fm_bubble.height() + 6)
+        main_y_offset = bubble_y + bubble_h - 8
+
+        header_font_pt = max(8, min(14, int(round(self.font_size * 0.9))))
+        header_font = QFont("Microsoft YaHei", header_font_pt, QFont.Weight.Bold)
+        fm_header = QFontMetrics(header_font)
+        header_h = max(20, fm_header.height() + 4)
+        header_y = main_y_offset + 3
+        rows_top = header_y + header_h + 12
+
+        bottom_margin = 8
+        inner_bottom_pad = 12
+        overhead = rows_top + bottom_margin + inner_bottom_pad
+
+        return {
+            "bubble_font": bubble_font,
+            "bubble_x": bubble_x,
+            "bubble_y": bubble_y,
+            "bubble_w": bubble_w,
+            "bubble_h": bubble_h,
+            "main_y_offset": main_y_offset,
+            "header_font_pt": header_font_pt,
+            "header_y": header_y,
+            "header_h": header_h,
+            "rows_top": rows_top,
+            "bottom_margin": bottom_margin,
+            "inner_bottom_pad": inner_bottom_pad,
+            "overhead": overhead,
+        }
+
+    def _update_min_size(self) -> None:
+        m = self._compute_layout_metrics()
+        min_row_h = 16 if self.top_n <= 20 else 12
+        min_w = WINDOW_MIN_WIDTH
+        min_h = max(WINDOW_MIN_HEIGHT, m["overhead"] + self.top_n * min_row_h)
+
+        screen = QApplication.primaryScreen()
+        if screen:
+            avail = screen.availableGeometry()
+            min_w = min(min_w, max(220, int(avail.width() * 0.85)))
+            min_h = min(min_h, max(WINDOW_MIN_HEIGHT, int(avail.height() * 0.85)))
+
+        self.setMinimumSize(min_w, min_h)
+
+    def _clamp_to_screen_bounds(self, width: int, height: int) -> tuple[int, int]:
+        min_w = self.minimumWidth()
+        min_h = self.minimumHeight()
+        max_w = 4096
+        max_h = 4096
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen:
+            avail = screen.availableGeometry()
+            max_w = max(min_w, int(avail.width() * 0.95))
+            max_h = max(min_h, int(avail.height() * 0.95))
+        return max(min_w, min(max_w, width)), max(min_h, min(max_h, height))
+
+    def save_geometry(self) -> None:
         if hasattr(self, "save_callback"):
             pos = self.pos()
             self.settings["pos_x"] = pos.x()
             self.settings["pos_y"] = pos.y()
+            self.settings["window_width"] = self.width()
+            self.settings["window_height"] = self.height()
             self.save_callback(self.settings)
 
+    def save_position(self) -> None:
+        self.save_geometry()
+
     def update_size(self) -> None:
-        height = max(WINDOW_MIN_HEIGHT, 20 + 38 + self.top_n * 30 + 16 + 8)
-        self.resize(428, height)
+        self._update_min_size()
+        m = self._compute_layout_metrics()
+        scale = self.font_size / float(DEFAULT_FONT_SIZE)
+        ideal_row_h = max(22, int(round(self.font_size * 2.4)) + 6)
+        ideal_w = int(round(DEFAULT_WINDOW_WIDTH * scale))
+        ideal_h = m["overhead"] + self.top_n * ideal_row_h
+        w, h = self._clamp_to_screen_bounds(ideal_w, ideal_h)
+        self.resize(w, h)
 
     def update_flags(self) -> None:
         flags = Qt.FramelessWindowHint | Qt.Tool
@@ -482,28 +669,52 @@ class IndustryWidget(QWidget):
             self.update()
 
     # ── 绘图 ──────────────────────────────────────────────────
+    def _compute_effective_row_font_size(
+        self, row_height: float, col_width: float, qt_weight: QFont.Weight
+    ) -> int:
+        """根据行高与列宽自适应计算不溢出的最大行字体大小（不超过用户设定）。"""
+        pt = self.font_size
+        while pt > 6:
+            fm_name = QFontMetrics(QFont("Microsoft YaHei", pt, qt_weight))
+            fm_pct = QFontMetrics(QFont("Arial", pt, qt_weight))
+            fits_v = fm_name.height() <= max(10.0, row_height - 1.0)
+            min_needed_w = (
+                fm_pct.horizontalAdvance("+99.99%")
+                + fm_name.horizontalAdvance("↑")
+                + fm_name.horizontalAdvance("中..")
+                + 20
+            )
+            fits_h = min_needed_w <= col_width
+            if fits_v and fits_h:
+                break
+            pt -= 1
+        return pt
+
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
+
+        m = self._compute_layout_metrics()
+        main_y_offset = m["main_y_offset"]
+        main_rect_height = max(40, self.height() - main_y_offset - m["bottom_margin"])
 
         bg_brush = QBrush(QColor(20, 22, 30, self.opacity))
         painter.setBrush(bg_brush)
         pen = QPen(QColor(60, 65, 80, self.opacity))
         pen.setWidth(1)
         painter.setPen(pen)
-
-        main_y_offset = 20
-        main_rect_height = self.height() - main_y_offset - 8
         painter.drawRoundedRect(
             8, main_y_offset, self.width() - 16, main_rect_height, 10, 10
         )
 
         # 标题气泡
-        bubble_x, bubble_y = 8, 2
-        bubble_width, bubble_height = 90, 26
+        bubble_x = m["bubble_x"]
+        bubble_y = m["bubble_y"]
+        bubble_width = m["bubble_w"]
+        bubble_height = m["bubble_h"]
 
         bubble_path = QPainterPath()
-        bubble_path.addRoundedRect(bubble_x, bubble_y, bubble_width, bubble_height, 13, 13)
+        bubble_path.addRoundedRect(bubble_x, bubble_y, bubble_width, bubble_height, bubble_height / 2, bubble_height / 2)
         bubble_path.moveTo(bubble_x, bubble_y + bubble_height - 8)
         bubble_path.lineTo(bubble_x, bubble_y + bubble_height + 10)
         bubble_path.lineTo(bubble_x + 12, bubble_y + bubble_height - 4)
@@ -514,187 +725,282 @@ class IndustryWidget(QWidget):
         painter.drawPath(bubble_path)
 
         painter.setPen(QColor(240, 240, 240))
-        painter.setFont(QFont("Microsoft YaHei", 10, QFont.Bold))
-        painter.drawText(bubble_x + 12, bubble_y + 18, "行业板块")
+        painter.setFont(m["bubble_font"])
+        painter.drawText(
+            QRectF(bubble_x, bubble_y, bubble_width, bubble_height),
+            Qt.AlignCenter,
+            "行业板块",
+        )
 
-        # 版本号 + 市场状态
-        # 交易时段：显示最后拉取时间（有数据时）
-        # 非交易时段：始终显示市场状态文字
+        # 版本号 + 市场状态（空间不足时自动省略）
         if is_trading_time() and self.last_fetch_time:
             status_text = f"v{APP_VERSION} | {format_last_fetch_time(self.last_fetch_time)}"
         elif self.last_fetch_time and not is_trading_time():
-            # 收盘后保留最后拉取时间 + 状态文字
             status_text = f"v{APP_VERSION} | {format_last_fetch_time(self.last_fetch_time)} {self._market_status_text}"
         else:
             status_text = f"v{APP_VERSION} | {self._market_status_text}"
-        painter.setFont(QFont("Arial", 8))
-        status_rect = painter.boundingRect(bubble_x + bubble_width + 8, bubble_y + 4, 300, 18, 0, status_text)
-        status_rect.adjust(-5, -2, 5, 2)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QBrush(QColor(0, 0, 0, 120)))
-        painter.drawRoundedRect(status_rect, 4, 4)
 
-        # 根据市场状态选择颜色
-        if is_trading_time():
-            status_color = QColor(80, 220, 120)  # 绿色：交易中
-        elif "休市" in self._market_status_text or "未" in self._market_status_text:
-            status_color = QColor(200, 160, 60)   # 黄色：休市/未开盘
-        else:
-            status_color = QColor(200, 200, 200)  # 灰色：已收盘
-        painter.setPen(status_color)
-        painter.drawText(bubble_x + bubble_width + 8, bubble_y + 17, status_text)
+        status_font_pt = max(7, min(10, int(round(self.font_size * 0.8))))
+        status_font = QFont("Arial", status_font_pt)
+        painter.setFont(status_font)
+        fm_status = painter.fontMetrics()
+        status_x = bubble_x + bubble_width + 8
+        avail_status_w = self.width() - status_x - 14
+        if avail_status_w > 24:
+            elided_status = fm_status.elidedText(status_text, Qt.ElideRight, int(avail_status_w))
+            status_h = fm_status.height() + 4
+            status_y = max(2.0, bubble_y + (bubble_height - status_h) / 2.0)
+            status_w = fm_status.horizontalAdvance(elided_status)
+            status_rect = QRectF(status_x - 5, status_y, status_w + 10, status_h)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QBrush(QColor(0, 0, 0, 120)))
+            painter.drawRoundedRect(status_rect, 4, 4)
+
+            if is_trading_time():
+                status_color = QColor(80, 220, 120)  # 绿色：交易中
+            elif "休市" in self._market_status_text or "未" in self._market_status_text:
+                status_color = QColor(200, 160, 60)   # 黄色：休市/未开盘
+            else:
+                status_color = QColor(200, 200, 200)  # 灰色：已收盘
+            painter.setPen(status_color)
+            painter.drawText(QRectF(status_x, status_y, status_w + 2, status_h), Qt.AlignVCenter | Qt.AlignLeft, elided_status)
 
         # 两列背景
         inner_y = main_y_offset + 6
-        inner_h = main_rect_height - 12
-        col_width = (self.width() - 24) / 2
+        inner_h = max(20, main_rect_height - 12)
+        main_w = self.width() - 16
+        col_pad = 4
+        col_gap = 8
+        col_w = max(40.0, (main_w - col_pad * 2 - col_gap) / 2.0)
+        left_col_x = 8.0 + col_pad
+        right_col_x = left_col_x + col_w + col_gap
 
         painter.setPen(QPen(QColor(255, 255, 255, 10), 1))
         painter.setBrush(QBrush(QColor(255, 255, 255, 5)))
-        painter.drawRoundedRect(12, inner_y, col_width - 4, inner_h, 6, 6)
-        painter.drawRoundedRect(16 + col_width, inner_y, col_width - 4, inner_h, 6, 6)
-
-        left_col_x = 12
-        right_col_x = 16 + col_width
+        painter.drawRoundedRect(QRectF(left_col_x, inner_y, col_w, inner_h), 6, 6)
+        painter.drawRoundedRect(QRectF(right_col_x, inner_y, col_w, inner_h), 6, 6)
 
         # 判断是否有数据可以显示（提前判断，列头仅在有数据时绘制）
         has_data = bool(self.top_data or self.bottom_data)
-        # top 有数据但 bottom 为空（全市场上涨）：右列显示"今日无下跌板块"提示
         bottom_empty_with_top = bool(self.top_data and not self.bottom_data)
 
         if has_data:
-            self.draw_column_header(painter, "涨幅", left_col_x, main_y_offset + 3, col_width - 4, True)
-            self.draw_column_header(painter, "跌幅", right_col_x, main_y_offset + 3, col_width - 4, False)
+            self.draw_column_header(painter, "涨幅", left_col_x, m["header_y"], col_w, True)
+            self.draw_column_header(painter, "跌幅", right_col_x, m["header_y"], col_w, False)
 
-        y_offset = main_y_offset + 38
-        row_height = 30
+        y_offset = float(m["rows_top"])
+        rows_bottom = inner_y + inner_h - 4.0
+        avail_rows_h = max(10.0, rows_bottom - y_offset)
+        row_count = max(1, self.top_n)
+        row_height = avail_rows_h / row_count
         self._row_rects.clear()
 
         if has_data:
-            for idx, item in enumerate(self.top_data):
+            qt_weight = resolve_font_weight(self.font_weight)
+            eff_pt = self._compute_effective_row_font_size(row_height, col_w, qt_weight)
+
+            for idx, item in enumerate(self.top_data[:self.top_n]):
                 ry = y_offset + idx * row_height
-                self._row_rects.append((left_col_x, ry, col_width - 5, row_height, item, True))
-                self.draw_industry_row(painter, item, left_col_x, ry, col_width - 5, row_height, True)
+                self._row_rects.append((left_col_x, ry, col_w, row_height, item, True))
+                self.draw_industry_row(
+                    painter, item, left_col_x, ry, col_w, row_height, True, eff_pt, qt_weight
+                )
 
             if bottom_empty_with_top:
-                # 全市场上涨：右列显示提示
                 self._draw_no_decline_placeholder(
-                    painter, right_col_x, y_offset, col_width - 5,
-                    self.height() - y_offset - 8
+                    painter, right_col_x, y_offset, col_w, avail_rows_h
                 )
             else:
-                for idx, item in enumerate(self.bottom_data):
+                for idx, item in enumerate(self.bottom_data[:self.top_n]):
                     ry = y_offset + idx * row_height
-                    self._row_rects.append((right_col_x, ry, col_width - 5, row_height, item, False))
-                    self.draw_industry_row(painter, item, right_col_x, ry, col_width - 5, row_height, False)
+                    self._row_rects.append((right_col_x, ry, col_w, row_height, item, False))
+                    self.draw_industry_row(
+                        painter, item, right_col_x, ry, col_w, row_height, False, eff_pt, qt_weight
+                    )
         else:
-            # 无数据时显示占位提示（非交易时段启动、或首次拉取前）
-            self._draw_no_data_placeholder(painter, main_y_offset + 38, self.height() - main_y_offset - 38 - 8)
+            self._draw_no_data_placeholder(
+                painter, y_offset, avail_rows_h
+            )
+
+        # 右下角拖拽缩放提示线
+        grip_pen = QPen(QColor(180, 190, 210, min(140, max(50, int(self.opacity * 0.45)))), 1.2)
+        painter.setPen(grip_pen)
+        gx = self.width() - 12
+        gy = self.height() - 12
+        for offset in (4, 8, 12):
+            painter.drawLine(gx - offset, gy, gx, gy - offset)
 
     def _draw_no_data_placeholder(self, painter: QPainter, y: float, h: float) -> None:
         """无数据时在数据区域居中绘制占位提示文字"""
-        center_x = self.width() / 2
-        center_y = y + h / 2
+        center_x = self.width() / 2.0
+        center_y = y + h / 2.0
+        avail_w = max(80.0, self.width() - 40.0)
+        scale = max(0.7, min(1.3, min(avail_w / 380.0, h / 220.0)))
 
         # 图标圆圈
-        icon_r = 20
+        icon_r = max(12.0, 20.0 * scale)
+        icon_cy = center_y - 22.0 * scale
         painter.setPen(QPen(QColor(80, 90, 120, 180), 2))
         painter.setBrush(QBrush(QColor(40, 50, 70, 120)))
         painter.drawEllipse(
-            int(center_x - icon_r), int(center_y - icon_r - 22),
-            icon_r * 2, icon_r * 2
+            QRectF(center_x - icon_r, icon_cy - icon_r, icon_r * 2, icon_r * 2)
         )
         painter.setPen(QColor(120, 140, 180))
-        painter.setFont(QFont("Arial", 14))
+        painter.setFont(QFont("Arial", max(9, int(round(14 * scale)))))
         painter.drawText(
-            int(center_x - 8), int(center_y - 22 + 15), "—"
+            QRectF(center_x - icon_r, icon_cy - icon_r, icon_r * 2, icon_r * 2),
+            Qt.AlignCenter,
+            "—",
         )
 
         # 主提示文字
         status = self._market_status_text or "暂无数据"
         painter.setPen(QColor(160, 170, 200))
-        painter.setFont(QFont("Microsoft YaHei", 11, QFont.Medium))
+        main_pt = max(8, min(16, int(round(self.font_size * 1.1 * scale))))
+        painter.setFont(QFont("Microsoft YaHei", main_pt, QFont.Weight.Medium))
         fm = painter.fontMetrics()
-        tw = fm.horizontalAdvance(status)
-        painter.drawText(int(center_x - tw / 2), int(center_y + 8), status)
+        status_draw = fm.elidedText(status, Qt.ElideRight, int(avail_w))
+        main_y = icon_cy + icon_r + 6.0 * scale
+        painter.drawText(
+            QRectF(20.0, main_y, avail_w, fm.height() + 4),
+            Qt.AlignCenter,
+            status_draw,
+        )
 
         # 副提示文字
         if not is_trading_time():
             sub_text = "开市后将自动刷新数据"
             painter.setPen(QColor(100, 110, 140))
-            painter.setFont(QFont("Microsoft YaHei", 9))
+            sub_pt = max(7, min(13, int(round(self.font_size * 0.9 * scale))))
+            painter.setFont(QFont("Microsoft YaHei", sub_pt))
             fm2 = painter.fontMetrics()
-            tw2 = fm2.horizontalAdvance(sub_text)
-            painter.drawText(int(center_x - tw2 / 2), int(center_y + 28), sub_text)
+            sub_draw = fm2.elidedText(sub_text, Qt.ElideRight, int(avail_w))
+            painter.drawText(
+                QRectF(20.0, main_y + fm.height() + 4, avail_w, fm2.height() + 4),
+                Qt.AlignCenter,
+                sub_draw,
+            )
 
     def _draw_no_decline_placeholder(self, painter: QPainter, x: float, y: float, w: float, h: float) -> None:
         """右列占位提示：全市场上涨时，bottom 为空，显示\"今日无下跌板块\"。"""
-        center_x = x + w / 2
-        center_y = y + h / 2
+        center_x = x + w / 2.0
+        center_y = y + h / 2.0
+        avail_w = max(40.0, w - 16.0)
+        scale = max(0.7, min(1.3, min(w / 190.0, h / 200.0)))
 
         # 上涨图标（向上箭头圆圈，绿色调）
-        icon_r = 16
+        icon_r = max(10.0, 16.0 * scale)
+        icon_cy = center_y - 14.0 * scale
         painter.setPen(QPen(QColor(80, 180, 120, 180), 2))
         painter.setBrush(QBrush(QColor(40, 80, 60, 120)))
         painter.drawEllipse(
-            int(center_x - icon_r), int(center_y - icon_r - 14),
-            icon_r * 2, icon_r * 2
+            QRectF(center_x - icon_r, icon_cy - icon_r, icon_r * 2, icon_r * 2)
         )
         painter.setPen(QColor(120, 220, 160))
-        painter.setFont(QFont("Arial", 13, QFont.Bold))
+        painter.setFont(QFont("Arial", max(9, int(round(13 * scale))), QFont.Weight.Bold))
         painter.drawText(
-            int(center_x - 6), int(center_y - 14 + 12), "↑"
+            QRectF(center_x - icon_r, icon_cy - icon_r, icon_r * 2, icon_r * 2),
+            Qt.AlignCenter,
+            "↑",
         )
 
         # 主提示文字
         main_text = "今日无下跌板块"
         painter.setPen(QColor(140, 200, 160))
-        painter.setFont(QFont("Microsoft YaHei", 10, QFont.Medium))
+        main_pt = max(8, min(15, int(round(self.font_size * scale))))
+        painter.setFont(QFont("Microsoft YaHei", main_pt, QFont.Weight.Medium))
         fm = painter.fontMetrics()
-        tw = fm.horizontalAdvance(main_text)
-        painter.drawText(int(center_x - tw / 2), int(center_y + 14), main_text)
+        main_draw = fm.elidedText(main_text, Qt.ElideRight, int(avail_w))
+        main_y = icon_cy + icon_r + 6.0 * scale
+        painter.drawText(
+            QRectF(x + 8.0, main_y, avail_w, fm.height() + 4),
+            Qt.AlignCenter,
+            main_draw,
+        )
 
         # 副提示文字
         sub_text = "全市场上涨"
         painter.setPen(QColor(100, 130, 110))
-        painter.setFont(QFont("Microsoft YaHei", 9))
+        sub_pt = max(7, min(13, int(round(self.font_size * 0.9 * scale))))
+        painter.setFont(QFont("Microsoft YaHei", sub_pt))
         fm2 = painter.fontMetrics()
-        tw2 = fm2.horizontalAdvance(sub_text)
-        painter.drawText(int(center_x - tw2 / 2), int(center_y + 32), sub_text)
+        sub_draw = fm2.elidedText(sub_text, Qt.ElideRight, int(avail_w))
+        painter.drawText(
+            QRectF(x + 8.0, main_y + fm.height() + 4, avail_w, fm2.height() + 4),
+            Qt.AlignCenter,
+            sub_draw,
+        )
 
     def draw_column_header(self, painter: QPainter, title_text: str, x: float, y: float, w: float, is_top: bool) -> None:
         color = QColor(65, 120, 255) if is_top else QColor(230, 130, 40)
         painter.setBrush(QBrush(color))
         painter.setPen(Qt.NoPen)
 
-        header_h = 22
-        rect_x = x + 24
-        rect_w = w - 48
-        painter.drawRoundedRect(rect_x, y, rect_w, header_h, 5, 5)
+        header_pt = max(8, min(14, int(round(self.font_size * 0.9))))
+        header_font = QFont("Microsoft YaHei", header_pt, QFont.Weight.Bold)
+        fm = QFontMetrics(header_font)
+        top_text = f"Top{self.top_n}"
 
+        # 若列宽较窄则自动缩小标题字号
+        while header_pt > 7:
+            header_font = QFont("Microsoft YaHei", header_pt, QFont.Weight.Bold)
+            fm = QFontMetrics(header_font)
+            needed = fm.horizontalAdvance(title_text) + fm.horizontalAdvance(top_text) + 26
+            if needed <= w - 12:
+                break
+            header_pt -= 1
+
+        header_h = max(20.0, float(fm.height() + 4))
+        pill_w = float(fm.horizontalAdvance(title_text) + 8)
+        top_w = float(fm.horizontalAdvance(top_text))
+        ideal_w = pill_w + 8.0 + top_w + 16.0
+        default_w = w - 48.0
+        rect_w = max(min(w - 10.0, ideal_w), min(w - 10.0, default_w))
+        rect_w = max(24.0, rect_w)
+        rect_x = x + (w - rect_w) / 2.0
+
+        painter.drawRoundedRect(QRectF(rect_x, y, rect_w, header_h), 5, 5)
+
+        pill_h = max(12.0, header_h - 6.0)
         painter.setBrush(QBrush(QColor(40, 45, 55)))
-        painter.drawRoundedRect(rect_x + 4, y + 3, 34, header_h - 6, 3, 3)
+        painter.drawRoundedRect(QRectF(rect_x + 4.0, y + 3.0, pill_w, pill_h), 3, 3)
 
+        painter.setFont(header_font)
         painter.setPen(color)
-        painter.setFont(QFont("Microsoft YaHei", 9, QFont.Bold))
-        painter.drawText(rect_x + 6, y + 15, title_text)
+        painter.drawText(QRectF(rect_x + 4.0, y + 3.0, pill_w, pill_h), Qt.AlignCenter, title_text)
 
         painter.setPen(QColor(255, 255, 255))
-        painter.drawText(rect_x + 40, y + 15, f"Top{self.top_n}")
+        top_x = rect_x + 4.0 + pill_w + 4.0
+        avail_top_w = max(4.0, rect_x + rect_w - 4.0 - top_x)
+        elided_top = fm.elidedText(top_text, Qt.ElideRight, int(avail_top_w))
+        painter.drawText(QRectF(top_x, y, avail_top_w, header_h), Qt.AlignVCenter | Qt.AlignLeft, elided_top)
 
-        painter.setBrush(QBrush(color))
-        painter.drawPolygon([
-            QPoint(rect_x - 3, y + header_h - 5),
-            QPoint(rect_x + 5, y + header_h - 5),
-            QPoint(rect_x + 5, y + header_h),
-        ])
-        painter.drawPolygon([
-            QPoint(rect_x + rect_w + 3, y + header_h - 5),
-            QPoint(rect_x + rect_w - 5, y + header_h - 5),
-            QPoint(rect_x + rect_w - 5, y + header_h),
-        ])
+        if rect_x - x >= 4.0:
+            painter.setBrush(QBrush(color))
+            painter.setPen(Qt.NoPen)
+            painter.drawPolygon([
+                QPoint(int(rect_x - 3), int(y + header_h - 5)),
+                QPoint(int(rect_x + 5), int(y + header_h - 5)),
+                QPoint(int(rect_x + 5), int(y + header_h)),
+            ])
+            painter.drawPolygon([
+                QPoint(int(rect_x + rect_w + 3), int(y + header_h - 5)),
+                QPoint(int(rect_x + rect_w - 5), int(y + header_h - 5)),
+                QPoint(int(rect_x + rect_w - 5), int(y + header_h)),
+            ])
 
-    def draw_industry_row(self, painter: QPainter, item: dict, x: float, y: float, w: float, h: float, is_top: bool) -> None:
+    def draw_industry_row(
+        self,
+        painter: QPainter,
+        item: dict,
+        x: float,
+        y: float,
+        w: float,
+        h: float,
+        is_top: bool,
+        font_pt: int | None = None,
+        font_weight: QFont.Weight | None = None,
+    ) -> None:
         name = item.get("name", "")
         percent = float(item.get("change_percent", 0.0))
 
@@ -706,29 +1012,103 @@ class IndustryWidget(QWidget):
             color = QColor(150, 150, 150)
 
         arrow = "↑" if percent > 0 else "↓" if percent < 0 else "-"
+        pt = font_pt if font_pt is not None else self.font_size
+        weight = font_weight if font_weight is not None else resolve_font_weight(self.font_weight)
 
-        painter.setPen(QColor(220, 225, 230))
-        painter.setFont(QFont("Microsoft YaHei", 10, QFont.Medium))
+        name_font = QFont("Microsoft YaHei", pt, weight)
+        pct_font = QFont("Arial", pt, weight)
+        fm_name = QFontMetrics(name_font)
+        fm_pct = QFontMetrics(pct_font)
 
-        display_name = name[:5] + ".." if len(name) > 6 else name
-        painter.drawText(int(x + 8), int(y + 19), display_name)
-
-        painter.setPen(color)
-        painter.setFont(QFont("Microsoft YaHei", 10, QFont.Bold))
-        painter.drawText(int(x + w - 65), int(y + 20), arrow)
-
-        painter.setFont(QFont("Arial", 10, QFont.Bold))
         sign = "+" if percent > 0 else ""
         text = f"{sign}{percent:.2f}%"
-        fm = painter.fontMetrics()
-        t_w = fm.horizontalAdvance(text)
-        painter.drawText(int(x + w - 8 - t_w), int(y + 20), text)
+        t_w = float(fm_pct.horizontalAdvance(text))
+        ref_pct_w = max(t_w, float(fm_pct.horizontalAdvance("+99.99%")))
+        arrow_w = float(fm_name.horizontalAdvance(arrow))
 
-    # ── 鼠标交互 ──────────────────────────────────────────────
+        pad_x = max(6.0, min(12.0, w * 0.04))
+        arrow_gap = max(2.0, pt * 0.25)
+        name_gap = max(4.0, pt * 0.35)
+
+        pct_right_x = x + w - pad_x
+        arrow_x = pct_right_x - ref_pct_w - arrow_gap - arrow_w
+        name_x = x + pad_x
+        avail_name_w = max(8.0, arrow_x - name_gap - name_x)
+
+        display_name = fm_name.elidedText(name, Qt.ElideRight, int(avail_name_w))
+
+        painter.setPen(QColor(220, 225, 230))
+        painter.setFont(name_font)
+        painter.drawText(QRectF(name_x, y, avail_name_w, h), Qt.AlignLeft | Qt.AlignVCenter, display_name)
+
+        painter.setPen(color)
+        painter.drawText(QRectF(arrow_x, y, arrow_w + 2.0, h), Qt.AlignLeft | Qt.AlignVCenter, arrow)
+
+        painter.setFont(pct_font)
+        painter.drawText(QRectF(pct_right_x - t_w - 2.0, y, t_w + 2.0, h), Qt.AlignRight | Qt.AlignVCenter, text)
+
+    # ── 鼠标交互（拖拽移动 + 边缘拖拽缩放 + 点击下钻） ────────
+    def _detect_resize_edges(self, pos: QPoint) -> str:
+        """检测鼠标是否处于可拖拽缩放的边框/角区域，返回 'l'/'r'/'t'/'b' 组合。"""
+        m = self._compute_layout_metrics()
+        left = 8
+        top = m["main_y_offset"]
+        right = self.width() - 8
+        bottom = self.height() - m["bottom_margin"]
+        hit = 6
+        corner_hit = 14
+        x, y = pos.x(), pos.y()
+
+        # 右下角扩大热区，便于抓取缩放手柄
+        if x >= right - corner_hit and y >= bottom - corner_hit:
+            return "rb"
+
+        edges = ""
+        bubble_right = m["bubble_x"] + m["bubble_w"]
+        if x <= left + hit and (y >= top or y <= m["bubble_y"] + 6):
+            edges += "l"
+        elif x >= right - hit and y >= top - 4:
+            edges += "r"
+
+        if (x > bubble_right and top - 4 <= y <= top + hit) or (x <= bubble_right and y <= m["bubble_y"] + 6):
+            edges += "t"
+        elif y >= bottom - hit:
+            edges += "b"
+
+        return edges
+
+    @staticmethod
+    def _cursor_for_edges(edges: str) -> Qt.CursorShape:
+        if edges in ("lt", "rb"):
+            return Qt.SizeFDiagCursor
+        if edges in ("rt", "lb"):
+            return Qt.SizeBDiagCursor
+        if edges in ("l", "r"):
+            return Qt.SizeHorCursor
+        if edges in ("t", "b"):
+            return Qt.SizeVerCursor
+        return Qt.ArrowCursor
+
+    def _is_over_row(self, pos: QPoint) -> bool:
+        for rx, ry, rw, rh, _, _ in self._row_rects:
+            if rx <= pos.x() <= rx + rw and ry <= pos.y() <= ry + rh:
+                return True
+        return False
+
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.LeftButton:
             gp = event.globalPosition().toPoint()
             lp = self.mapFromGlobal(gp)
+
+            edges = self._detect_resize_edges(lp)
+            if edges:
+                self._resize_edges = edges
+                self._resize_start_global = gp
+                self._resize_start_geo = self.geometry()
+                self.setCursor(self._cursor_for_edges(edges))
+                event.accept()
+                return
+
             for rx, ry, rw, rh, item, _ in self._row_rects:
                 if rx <= lp.x() <= rx + rw and ry <= lp.y() <= ry + rh:
                     code = item.get("code", "")
@@ -738,43 +1118,136 @@ class IndustryWidget(QWidget):
                         dlg.exec()
                     event.accept()
                     return
+
             self.drag_pos = gp - self.frameGeometry().topLeft()
             event.accept()
 
     def mouseMoveEvent(self, event) -> None:
-        if event.buttons() == Qt.LeftButton and self.drag_pos is not None:
-            self.move(event.globalPosition().toPoint() - self.drag_pos)
+        gp = event.globalPosition().toPoint()
+        if (event.buttons() & Qt.LeftButton) and self._resize_edges and self._resize_start_geo is not None and self._resize_start_global is not None:
+            dx = gp.x() - self._resize_start_global.x()
+            dy = gp.y() - self._resize_start_global.y()
+            orig = self._resize_start_geo
+            min_w = self.minimumWidth()
+            min_h = self.minimumHeight()
+
+            new_x = orig.x()
+            new_y = orig.y()
+            new_w = orig.width()
+            new_h = orig.height()
+
+            if "r" in self._resize_edges:
+                new_w = max(min_w, orig.width() + dx)
+            elif "l" in self._resize_edges:
+                new_w = max(min_w, orig.width() - dx)
+                new_x = orig.x() + orig.width() - new_w
+
+            if "b" in self._resize_edges:
+                new_h = max(min_h, orig.height() + dy)
+            elif "t" in self._resize_edges:
+                new_h = max(min_h, orig.height() - dy)
+                new_y = orig.y() + orig.height() - new_h
+
+            self.setGeometry(new_x, new_y, new_w, new_h)
+            self.update()
             event.accept()
+            return
+
+        if (event.buttons() & Qt.LeftButton) and self.drag_pos is not None:
+            self.move(gp - self.drag_pos)
+            event.accept()
+            return
+
+        lp = self.mapFromGlobal(gp)
+        edges = self._detect_resize_edges(lp)
+        if edges:
+            self.setCursor(self._cursor_for_edges(edges))
+        elif self._is_over_row(lp):
+            self.setCursor(Qt.PointingHandCursor)
+        else:
+            self.setCursor(Qt.ArrowCursor)
 
     def mouseReleaseEvent(self, event) -> None:
+        was_interacting = bool(self._resize_edges or self.drag_pos is not None)
+        self._resize_edges = ""
+        self._resize_start_global = None
+        self._resize_start_geo = None
         self.drag_pos = None
-        self.save_position()
+        if was_interacting:
+            self.save_geometry()
+
+    def leaveEvent(self, event) -> None:
+        if not self._resize_edges and self.drag_pos is None:
+            self.setCursor(Qt.ArrowCursor)
+        super().leaveEvent(event)
 
     # ── 右键菜单 ──────────────────────────────────────────────
-    def _apply_settings(self, new_n: int, new_op: int, new_autostart: bool) -> None:
+    def _apply_settings(
+        self,
+        new_n: int,
+        new_op: int,
+        new_autostart: bool,
+        new_font_size: int | None = None,
+        new_font_weight: str | None = None,
+    ) -> None:
         """统一应用设置变更，消除 contextMenuEvent 与 contextMenuEvent_settings 的重复"""
-        needs_size_update = False
+        old_n = self.top_n
+        old_font_size = self.font_size
+        old_w = self.width()
+        old_h = self.height()
+        old_metrics = self._compute_layout_metrics()
 
-        if new_n != self.top_n:
+        n_changed = new_n != self.top_n
+        if n_changed:
             self.top_n = new_n
             self.settings["top_n"] = self.top_n
-            needs_size_update = True
 
         if new_op != self.opacity:
             self.opacity = new_op
             self.settings["opacity"] = self.opacity
 
+        font_size_changed = False
+        if new_font_size is not None:
+            clamped_fs = clamp_font_size(new_font_size)
+            if clamped_fs != self.font_size:
+                self.font_size = clamped_fs
+                self.settings["font_size"] = self.font_size
+                font_size_changed = True
+
+        if new_font_weight is not None and new_font_weight.lower() in _FONT_WEIGHT_MAP:
+            norm_fw = new_font_weight.lower()
+            if norm_fw != self.font_weight:
+                self.font_weight = norm_fw
+                self.settings["font_weight"] = self.font_weight
+
         autostart_set(new_autostart)
         self.settings["autostart"] = new_autostart
+
+        if n_changed or font_size_changed:
+            self._update_min_size()
+            new_metrics = self._compute_layout_metrics()
+            old_avail_h = max(old_n * 16.0, float(old_h - old_metrics["overhead"]))
+            old_row_h = old_avail_h / max(1, old_n)
+
+            if font_size_changed:
+                scale = self.font_size / float(old_font_size)
+                target_w = int(round(old_w * scale))
+                target_h = int(round(new_metrics["overhead"] + self.top_n * old_row_h * scale))
+            else:
+                target_w = old_w
+                target_h = int(round(new_metrics["overhead"] + self.top_n * old_row_h))
+
+            clamped_w, clamped_h = self._clamp_to_screen_bounds(target_w, target_h)
+            self.resize(clamped_w, clamped_h)
+            self.settings["window_width"] = self.width()
+            self.settings["window_height"] = self.height()
 
         if hasattr(self, "save_callback"):
             self.save_callback(self.settings)
 
-        if needs_size_update:
-            self.update_size()
+        if n_changed:
             self._schedule_fetch()
-        else:
-            self.update()
+        self.update()
 
     def contextMenuEvent(self, event) -> None:
         menu = QMenu(self)
@@ -795,6 +1268,7 @@ class IndustryWidget(QWidget):
         elif action == btn_settings:
             self._open_settings()
         elif action == close_action:
+            self.save_geometry()
             sys.exit(0)
 
     def contextMenuEvent_settings(self) -> None:
@@ -802,10 +1276,17 @@ class IndustryWidget(QWidget):
         self._open_settings()
 
     def _open_settings(self) -> None:
-        dlg = SettingsDialog(self.top_n, self.opacity, autostart_is_enabled(), self)
+        dlg = SettingsDialog(
+            self.top_n,
+            self.opacity,
+            autostart_is_enabled(),
+            self.font_size,
+            self.font_weight,
+            self,
+        )
         if dlg.exec():
-            new_n, new_op, new_autostart = dlg.get_settings()
-            self._apply_settings(new_n, new_op, new_autostart)
+            new_n, new_op, new_autostart, new_font_size, new_font_weight = dlg.get_settings()
+            self._apply_settings(new_n, new_op, new_autostart, new_font_size, new_font_weight)
 
     # ── 关于对话框 ────────────────────────────────────────────
     def show_about(self) -> None:

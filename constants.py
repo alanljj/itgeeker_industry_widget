@@ -40,7 +40,21 @@ INDUSTRY_API_PARAMS = "pn=1&pz=200&po=1&np=1&ut=bd1d9ddb04089700cf9c27f6f7426281
 DEFAULT_TOP_N = 10
 DEFAULT_REFRESH_INTERVAL = 10    # 自动刷新间隔（秒）
 DEFAULT_OPACITY = 220            # 背景不透明度 (50-255)
+DEFAULT_WINDOW_WIDTH = 428
+WINDOW_MIN_WIDTH = 280
 WINDOW_MIN_HEIGHT = 150
+DEFAULT_FONT_SIZE = 10
+FONT_SIZE_MIN = 8
+FONT_SIZE_MAX = 24
+DEFAULT_FONT_WEIGHT = "medium"
+FONT_WEIGHT_OPTIONS: list[tuple[str, str]] = [
+    ("light", "细体"),
+    ("normal", "常规"),
+    ("medium", "适中"),
+    ("demibold", "半粗"),
+    ("bold", "粗体"),
+    ("extrabold", "特粗"),
+]
 
 # ══════════════════════════════════════════════════════════════
 # 配置文件路径

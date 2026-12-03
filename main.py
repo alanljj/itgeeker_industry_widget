@@ -32,7 +32,17 @@ from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QDialog, QVB
 from PySide6.QtGui import QIcon, QAction
 from PySide6.QtCore import Qt
 
-from constants import APP_VERSION, DEFAULT_TOP_N, DEFAULT_REFRESH_INTERVAL, DEFAULT_OPACITY, CONFIG_DIR, DATA_CACHE_FILE
+from constants import (
+    APP_VERSION,
+    DEFAULT_TOP_N,
+    DEFAULT_REFRESH_INTERVAL,
+    DEFAULT_OPACITY,
+    DEFAULT_WINDOW_WIDTH,
+    DEFAULT_FONT_SIZE,
+    DEFAULT_FONT_WEIGHT,
+    CONFIG_DIR,
+    DATA_CACHE_FILE,
+)
 from industry_widget_window import IndustryWidget, autostart_is_enabled, autostart_set
 from logger import get_logger
 
@@ -45,6 +55,9 @@ DEFAULT_CONFIG = {
     "refresh_interval": DEFAULT_REFRESH_INTERVAL,
     "top_n": DEFAULT_TOP_N,
     "opacity": DEFAULT_OPACITY,
+    "font_size": DEFAULT_FONT_SIZE,
+    "font_weight": DEFAULT_FONT_WEIGHT,
+    "window_width": DEFAULT_WINDOW_WIDTH,
     "pos_x": 100,
     "pos_y": 100,
 }
@@ -141,6 +154,8 @@ def quit_app(app: QApplication, widget: IndustryWidget) -> None:
         cfg = widget.settings
         cfg["pos_x"] = pos.x()
         cfg["pos_y"] = pos.y()
+        cfg["window_width"] = widget.width()
+        cfg["window_height"] = widget.height()
         widget.save_callback(cfg)
     save_data_cache(widget)   # 持久化最后一次行业数据
     logger.info("应用退出")
