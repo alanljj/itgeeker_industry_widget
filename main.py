@@ -28,9 +28,8 @@ if sys.platform == "win32":
     subprocess.Popen.__init__ = _Popen_no_window
 # ────────────────────────────────────────────────────────────────────────────
 
-from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu, QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton
+from PySide6.QtWidgets import QApplication, QSystemTrayIcon, QMenu
 from PySide6.QtGui import QIcon, QAction
-from PySide6.QtCore import Qt
 
 from constants import (
     APP_VERSION,
@@ -43,7 +42,7 @@ from constants import (
     CONFIG_DIR,
     DATA_CACHE_FILE,
 )
-from industry_widget_window import IndustryWidget, autostart_is_enabled, autostart_set
+from industry_widget_window import IndustryWidget, apply_menu_font, autostart_is_enabled, autostart_set
 from logger import get_logger
 
 logger = get_logger("itgeeker.main")
@@ -162,51 +161,6 @@ def quit_app(app: QApplication, widget: IndustryWidget) -> None:
     app.quit()
 
 
-def show_about_dialog() -> None:
-    dlg = QDialog()
-    dlg.setWindowTitle("关于")
-    dlg.setFixedSize(320, 180)
-    dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowStaysOnTopHint)
-
-    layout = QVBoxLayout()
-    layout.setSpacing(10)
-    layout.setContentsMargins(20, 20, 20, 20)
-
-    title_label = QLabel("ITGeeker Industry Widget")
-    title_label.setAlignment(Qt.AlignCenter)
-    title_font = title_label.font()
-    title_font.setPointSize(13)
-    title_font.setBold(True)
-    title_label.setFont(title_font)
-
-    ver_label = QLabel(f"版本：v{APP_VERSION}")
-    ver_label.setAlignment(Qt.AlignCenter)
-
-    copy_label = QLabel("Copyright © 2024 ITGeeker技术奇客")
-    copy_label.setAlignment(Qt.AlignCenter)
-
-    url_label = QLabel('<a href="https://www.itgeeker.net">https://www.itgeeker.net</a>')
-    url_label.setAlignment(Qt.AlignCenter)
-    url_label.setOpenExternalLinks(True)
-
-    btn_ok = QPushButton("确定")
-    btn_ok.setFixedWidth(80)
-    btn_ok.clicked.connect(dlg.accept)
-
-    btn_layout = QHBoxLayout()
-    btn_layout.addStretch()
-    btn_layout.addWidget(btn_ok)
-    btn_layout.addStretch()
-
-    layout.addWidget(title_label)
-    layout.addWidget(ver_label)
-    layout.addWidget(copy_label)
-    layout.addWidget(url_label)
-    layout.addLayout(btn_layout)
-    dlg.setLayout(layout)
-    dlg.exec()
-
-
 def update_tray_tooltip(tray: QSystemTrayIcon, widget: IndustryWidget) -> None:
     """动态更新托盘 tooltip，显示版本号和当前显示数量"""
     top_n = widget.top_n if hasattr(widget, "top_n") else "?"
@@ -240,15 +194,6 @@ def main() -> None:
     tray.setIcon(app_icon)
     update_tray_tooltip(tray, widget)
 
-    # 每次 settings 改变时同步更新 tooltip
-    _orig_save = save_config
-
-    def _save_and_refresh_tooltip(cfg: dict) -> None:
-        _orig_save(cfg)
-        update_tray_tooltip(tray, widget)
-
-    widget.save_callback = _save_and_refresh_tooltip
-
     # ── 托盘右键菜单 ─────────────────────────────────────────
     menu = QMenu()
 
@@ -275,7 +220,7 @@ def main() -> None:
     menu.addAction(autostart_action)
 
     about_action = QAction("关于", menu)
-    about_action.triggered.connect(show_about_dialog)
+    about_action.triggered.connect(widget.show_about)
     menu.addAction(about_action)
 
     menu.addSeparator()
@@ -284,8 +229,19 @@ def main() -> None:
     quit_action.triggered.connect(lambda: quit_app(app, widget))
     menu.addAction(quit_action)
 
+    apply_menu_font(menu, widget.font_size, widget.font_weight)
     tray.setContextMenu(menu)
     tray.show()
+
+    # 每次 settings 改变时同步更新 tooltip 和托盘菜单字体
+    _orig_save = save_config
+
+    def _save_and_refresh_tooltip(cfg: dict) -> None:
+        _orig_save(cfg)
+        update_tray_tooltip(tray, widget)
+        apply_menu_font(menu, widget.font_size, widget.font_weight)
+
+    widget.save_callback = _save_and_refresh_tooltip
 
     def on_tray_activated(reason) -> None:
         if reason == QSystemTrayIcon.ActivationReason.Trigger:

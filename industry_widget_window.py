@@ -163,6 +163,50 @@ def clamp_font_size(size: int | float | None) -> int:
     return max(FONT_SIZE_MIN, min(FONT_SIZE_MAX, val))
 
 
+def build_ui_font(
+    font_size: int | float | None,
+    font_weight: str | int | None = DEFAULT_FONT_WEIGHT,
+    scale_factor: float = 1.0,
+) -> QFont:
+    """构造统一的应用 UI 字体（用于菜单、设置弹窗、成分股弹窗、关于弹窗等）。"""
+    base_pt = clamp_font_size(font_size)
+    pt = max(FONT_SIZE_MIN, min(FONT_SIZE_MAX + 6, int(round(base_pt * scale_factor))))
+    return QFont("Microsoft YaHei", pt, resolve_font_weight(font_weight))
+
+
+def apply_menu_font(
+    menu: QMenu,
+    font_size: int | float | None,
+    font_weight: str | int | None = DEFAULT_FONT_WEIGHT,
+) -> None:
+    """统一设置菜单及全部菜单项的字体大小和粗细。"""
+    ui_font = build_ui_font(font_size, font_weight)
+    menu.setFont(ui_font)
+    for act in menu.actions():
+        if not act.isSeparator():
+            act.setFont(ui_font)
+
+
+def _compute_scaled_dialog_size(
+    base_w: int,
+    base_h: int,
+    font_size: int,
+    parent: QWidget | None = None,
+    min_w: int = 300,
+    min_h: int = 200,
+) -> tuple[int, int]:
+    """按字体比例计算弹窗尺寸，并限制在当前屏幕可用区域 90% 内。"""
+    scale = font_size / float(DEFAULT_FONT_SIZE)
+    w = int(round(base_w * scale))
+    h = int(round(base_h * scale))
+    screen = (parent.screen() if parent is not None else None) or QApplication.primaryScreen()
+    if screen:
+        avail = screen.availableGeometry()
+        w = min(w, max(min_w, int(avail.width() * 0.9)))
+        h = min(h, max(min_h, int(avail.height() * 0.9)))
+    return max(min_w, w), max(min_h, h)
+
+
 class _TopmostDialog(QDialog):
     """在父窗口置顶时同步置顶并激活到前台，避免 Windows 下对话框被置顶主窗口遮挡。"""
 
@@ -193,7 +237,6 @@ class SettingsDialog(_TopmostDialog):
     ):
         super().__init__(parent)
         self.setWindowTitle("设置")
-        self.resize(320, 260)
 
         self._top_n = current_top_n
         self._opacity = current_opacity
@@ -204,9 +247,14 @@ class SettingsDialog(_TopmostDialog):
             else DEFAULT_FONT_WEIGHT
         )
 
+        ui_font = build_ui_font(self._font_size, self._font_weight)
+        self.setFont(ui_font)
+        scale = self._font_size / float(DEFAULT_FONT_SIZE)
+
         layout = QVBoxLayout()
-        layout.setSpacing(10)
-        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(max(10, int(round(10 * scale))))
+        margin = max(16, int(round(16 * scale)))
+        layout.setContentsMargins(margin, margin, margin, margin)
 
         # 显示数量
         h1 = QHBoxLayout()
@@ -224,7 +272,8 @@ class SettingsDialog(_TopmostDialog):
         self.slider_op.setRange(50, 255)
         self.slider_op.setValue(self._opacity)
         self.lbl_op_val = QLabel(str(self._opacity))
-        self.lbl_op_val.setFixedWidth(28)
+        fm_ui = QFontMetrics(ui_font)
+        self.lbl_op_val.setMinimumWidth(max(28, fm_ui.horizontalAdvance("255") + 6))
         self.lbl_op_val.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.slider_op.valueChanged.connect(lambda v: self.lbl_op_val.setText(str(v)))
         h2.addWidget(self.slider_op)
@@ -245,6 +294,7 @@ class SettingsDialog(_TopmostDialog):
         h_font_weight = QHBoxLayout()
         h_font_weight.addWidget(QLabel("字体粗细:"))
         self.combo_font_weight = QComboBox()
+        self.combo_font_weight.view().setFont(ui_font)
         selected_idx = 0
         for idx, (key, label) in enumerate(FONT_WEIGHT_OPTIONS):
             self.combo_font_weight.addItem(label, key)
@@ -261,9 +311,12 @@ class SettingsDialog(_TopmostDialog):
 
         # 按钮
         h3 = QHBoxLayout()
+        btn_min_w = max(72, int(round(72 * scale)))
         btn_ok = QPushButton("确认")
+        btn_ok.setMinimumWidth(btn_min_w)
         btn_ok.clicked.connect(self.accept)
         btn_cancel = QPushButton("取消")
+        btn_cancel.setMinimumWidth(btn_min_w)
         btn_cancel.clicked.connect(self.reject)
         h3.addStretch()
         h3.addWidget(btn_ok)
@@ -271,6 +324,9 @@ class SettingsDialog(_TopmostDialog):
         layout.addLayout(h3)
 
         self.setLayout(layout)
+        dlg_w, dlg_h = _compute_scaled_dialog_size(320, 260, self._font_size, parent, min_w=300, min_h=240)
+        hint = self.sizeHint()
+        self.resize(max(dlg_w, hint.width()), max(dlg_h, hint.height()))
 
     def get_settings(self) -> tuple[int, int, bool, int, str]:
         weight_key = self.combo_font_weight.currentData() or DEFAULT_FONT_WEIGHT
@@ -316,13 +372,7 @@ class StockListDialog(_TopmostDialog):
         scale = self.font_size / float(DEFAULT_FONT_SIZE)
 
         self.setWindowTitle(f"成分股 - {industry_name}")
-        dlg_w = int(round(580 * scale))
-        dlg_h = int(round(480 * scale))
-        screen = (parent.screen() if parent is not None else None) or QApplication.primaryScreen()
-        if screen:
-            avail = screen.availableGeometry()
-            dlg_w = min(dlg_w, max(420, int(avail.width() * 0.9)))
-            dlg_h = min(dlg_h, max(340, int(avail.height() * 0.9)))
+        dlg_w, dlg_h = _compute_scaled_dialog_size(580, 480, self.font_size, parent, min_w=420, min_h=340)
         self.resize(dlg_w, dlg_h)
 
         layout = QVBoxLayout()
@@ -1317,6 +1367,7 @@ class IndustryWidget(QWidget):
         btn_settings = menu.addAction("设置...")
         btn_about = menu.addAction("关于")
         close_action = menu.addAction("退出")
+        apply_menu_font(menu, self.font_size, self.font_weight)
 
         action = menu.exec(self.mapToGlobal(event.pos()))
         if action == top_action:
@@ -1353,18 +1404,19 @@ class IndustryWidget(QWidget):
     def show_about(self) -> None:
         dlg = _TopmostDialog(self)
         dlg.setWindowTitle("关于")
-        dlg.setFixedSize(320, 180)
+        ui_font = build_ui_font(self.font_size, self.font_weight)
+        dlg.setFont(ui_font)
+        scale = self.font_size / float(DEFAULT_FONT_SIZE)
 
         layout = QVBoxLayout()
-        layout.setSpacing(10)
-        layout.setContentsMargins(20, 20, 20, 20)
+        layout.setSpacing(max(10, int(round(10 * scale))))
+        margin = max(20, int(round(20 * scale)))
+        layout.setContentsMargins(margin, margin, margin, margin)
 
         title_label = QLabel("ITGeeker Industry Widget")
         title_label.setAlignment(Qt.AlignCenter)
-        font = title_label.font()
-        font.setPointSize(13)
-        font.setBold(True)
-        title_label.setFont(font)
+        title_pt = max(self.font_size + 3, int(round(self.font_size * 1.3)))
+        title_label.setFont(QFont("Microsoft YaHei", title_pt, QFont.Weight.Bold))
 
         ver_label = QLabel(f"版本：v{APP_VERSION}")
         ver_label.setAlignment(Qt.AlignCenter)
@@ -1377,7 +1429,7 @@ class IndustryWidget(QWidget):
         url_label.setOpenExternalLinks(True)
 
         btn_ok = QPushButton("确定")
-        btn_ok.setFixedWidth(80)
+        btn_ok.setMinimumWidth(max(80, int(round(80 * scale))))
         btn_ok.clicked.connect(dlg.accept)
 
         btn_layout = QHBoxLayout()
@@ -1391,4 +1443,7 @@ class IndustryWidget(QWidget):
         layout.addWidget(url_label)
         layout.addLayout(btn_layout)
         dlg.setLayout(layout)
+        dlg_w, dlg_h = _compute_scaled_dialog_size(320, 180, self.font_size, self, min_w=300, min_h=170)
+        hint = dlg.sizeHint()
+        dlg.resize(max(dlg_w, hint.width()), max(dlg_h, hint.height()))
         dlg.exec()
