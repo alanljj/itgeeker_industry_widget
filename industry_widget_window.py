@@ -289,15 +289,41 @@ class SettingsDialog(_TopmostDialog):
 class StockListDialog(_TopmostDialog):
     """显示行业成分股列表的对话框，异步加载，支持导出 CSV。"""
 
-    def __init__(self, industry_name: str, industry_code: str, parent: QWidget | None = None):
+    def __init__(
+        self,
+        industry_name: str,
+        industry_code: str,
+        parent: QWidget | None = None,
+        font_size: int | None = None,
+        font_weight: str | None = None,
+    ):
         super().__init__(parent)
         self.industry_name = industry_name
         self.industry_code = industry_code
         self.stock_data: list[dict] = []
         self._worker: StockFetchWorker | None = None
 
+        raw_font_size = font_size if font_size is not None else getattr(parent, "font_size", DEFAULT_FONT_SIZE)
+        raw_font_weight = font_weight if font_weight is not None else getattr(parent, "font_weight", DEFAULT_FONT_WEIGHT)
+        self.font_size = clamp_font_size(raw_font_size)
+        self.font_weight = (
+            raw_font_weight.lower()
+            if isinstance(raw_font_weight, str) and raw_font_weight.lower() in _FONT_WEIGHT_MAP
+            else DEFAULT_FONT_WEIGHT
+        )
+        qt_weight = resolve_font_weight(self.font_weight)
+        css_weight = int(qt_weight)
+        scale = self.font_size / float(DEFAULT_FONT_SIZE)
+
         self.setWindowTitle(f"成分股 - {industry_name}")
-        self.resize(580, 480)
+        dlg_w = int(round(580 * scale))
+        dlg_h = int(round(480 * scale))
+        screen = (parent.screen() if parent is not None else None) or QApplication.primaryScreen()
+        if screen:
+            avail = screen.availableGeometry()
+            dlg_w = min(dlg_w, max(420, int(avail.width() * 0.9)))
+            dlg_h = min(dlg_h, max(340, int(avail.height() * 0.9)))
+        self.resize(dlg_w, dlg_h)
 
         layout = QVBoxLayout()
         layout.setContentsMargins(12, 12, 12, 12)
@@ -305,13 +331,19 @@ class StockListDialog(_TopmostDialog):
 
         # 标题行
         header_layout = QHBoxLayout()
+        title_pt = max(self.font_size + 1, int(round(self.font_size * 1.1)))
         self.title_label = QLabel(f"<b>{industry_name}</b>  加载中...")
-        self.title_label.setStyleSheet("font-size:14px; color:#ddd;")
+        self.title_label.setFont(QFont("Microsoft YaHei", title_pt))
+        self.title_label.setStyleSheet(f"font-size:{title_pt}pt; color:#ddd;")
         header_layout.addWidget(self.title_label)
         header_layout.addStretch()
 
+        btn_pt = max(9, int(round(self.font_size * 0.95)))
+        btn_font = QFont("Microsoft YaHei", btn_pt)
+
         self.btn_export = QPushButton("导出 CSV")
-        self.btn_export.setFixedWidth(90)
+        self.btn_export.setFont(btn_font)
+        self.btn_export.setMinimumWidth(max(90, int(round(90 * scale))))
         self.btn_export.clicked.connect(self._do_export)
         self.btn_export.setEnabled(False)
         header_layout.addWidget(self.btn_export)
@@ -319,21 +351,28 @@ class StockListDialog(_TopmostDialog):
         layout.addLayout(header_layout)
 
         # 表格
+        table_font = QFont("Microsoft YaHei", self.font_size, qt_weight)
+        header_font = QFont("Microsoft YaHei", self.font_size, QFont.Weight.Bold)
         self.table = QTableWidget()
+        self.table.setFont(table_font)
         self.table.setColumnCount(5)
         self.table.setHorizontalHeaderLabels(["代码", "名称", "现价", "涨跌额", "涨跌幅"])
+        self.table.horizontalHeader().setFont(header_font)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setVisible(False)
-        self.table.setStyleSheet("""
-            QTableWidget { background:#1e2030; color:#e0e0e0; font-size:13px; }
-            QTableWidget::item { padding:4px 6px; }
-            QTableWidget::item:alternate { background:#252840; }
-            QHeaderView::section { background:#2a2d45; color:#aabbcc; padding:4px; font-weight:bold; border:none; }
-            QTableWidget::item:selected { background:#2a4a8a; color:#fff; }
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        pad_v = max(4, int(round(4 * scale)))
+        pad_h = max(6, int(round(6 * scale)))
+        self.table.setStyleSheet(f"""
+            QTableWidget {{ background:#1e2030; color:#e0e0e0; font-size:{self.font_size}pt; font-weight:{css_weight}; }}
+            QTableWidget::item {{ padding:{pad_v}px {pad_h}px; }}
+            QTableWidget::item:alternate {{ background:#252840; }}
+            QHeaderView::section {{ background:#2a2d45; color:#aabbcc; padding:{pad_v}px {pad_h}px; font-size:{self.font_size}pt; font-weight:bold; border:none; }}
+            QTableWidget::item:selected {{ background:#2a4a8a; color:#fff; }}
         """)
         layout.addWidget(self.table)
 
@@ -341,7 +380,8 @@ class StockListDialog(_TopmostDialog):
         btn_layout = QHBoxLayout()
         btn_layout.addStretch()
         btn_close = QPushButton("关闭")
-        btn_close.setFixedWidth(80)
+        btn_close.setFont(btn_font)
+        btn_close.setMinimumWidth(max(80, int(round(80 * scale))))
         btn_close.clicked.connect(self._on_close)
         btn_layout.addWidget(btn_close)
         layout.addLayout(btn_layout)
@@ -1129,7 +1169,13 @@ class IndustryWidget(QWidget):
                     code = item.get("code", "")
                     name = item.get("name", "")
                     if code:
-                        dlg = StockListDialog(name, code, self)
+                        dlg = StockListDialog(
+                            name,
+                            code,
+                            self,
+                            font_size=self.font_size,
+                            font_weight=self.font_weight,
+                        )
                         dlg.exec()
                     event.accept()
                     return
