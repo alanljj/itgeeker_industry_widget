@@ -2,7 +2,7 @@
 
 # ITGeeker Industry Widget
 
-[![Version](https://img.shields.io/badge/version-v1.3.6.0-blue)](#)
+[![Version](https://img.shields.io/badge/version-v1.3.7.0-blue)](#)
 [![Python](https://img.shields.io/badge/python-3.14-blue)](#)
 [![Platform](https://img.shields.io/badge/platform-Windows-blue)](#)
 [![License](https://img.shields.io/badge/license-Mulan%20PSL%20v2-blue)](#)
@@ -10,7 +10,7 @@
 
 </div>
 
-> 适用版本：**v1.3.6.0** · 仅 Windows · 木兰宽松许可证第 2 版
+> 适用版本：**v1.3.7.0** · 仅 Windows · 木兰宽松许可证第 2 版
 
 ## 项目简介
 
@@ -18,7 +18,7 @@
 
 它不追求大而全的交易终端，只解决「扫一眼行情」这件小事。放在副屏角落或者主屏边缘，办公时余光扫一下，无需切换窗口。
 
-> 仓库根目录的 `pyproject.toml` 中 `0.1.0` 为 Python 包元数据占位版本，不表示应用版本号，请以 `constants.py` 中 `APP_VERSION = "1.3.6.0"` 为准。
+> 仓库根目录的 `pyproject.toml` 中 `0.1.0` 为 Python 包元数据占位版本，不表示应用版本号，请以 `constants.py` 中 `APP_VERSION = "1.3.7.0"` 为准。
 
 ## 核心特性
 

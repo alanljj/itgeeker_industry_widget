@@ -2,6 +2,17 @@
 
 本文档记录 **ITGeeker Industry Widget** 的版本变更历史，版本号以 `constants.py` 中的 `APP_VERSION` 为准。
 
+## [1.3.7.0] - 2026-12-04
+
+### 问题修复与多屏增强 (Fixes & Improvements)
+- **彻底解决多显示器休眠唤醒或重启后的窗口漂移问题**（新增 [display_manager.py](../display_manager.py)）：
+  - **硬件唯一标识识别**：Windows 下通过 `EnumDisplayMonitors`、`GetMonitorInfoW`、`EnumDisplayDevicesW` 与注册表 EDID（厂商、产品码、序列号）及 PnP 实例路径识别物理显示器，不再受 `\\.\DISPLAY1` / `\\.\DISPLAY2` 编号重排影响。
+  - **相对 WorkArea 比例坐标**：保存时基于原生 `GetWindowRect` 物理坐标计算窗口左上角相对于当前显示器工作区（`WorkArea`）的归一化比例 `rel_x`、`rel_y`；恢复时先按硬件标识定位目标显示器当前 `WorkArea` 与 DPI，再按比例还原绝对坐标与物理尺寸，并自动兼容迁移旧版仅含 `pos_x`/`pos_y` 的配置（移除原有主屏范围限制）。
+  - **休眠断屏保护**：目标外接显示器暂未唤醒或未连接时，临时在主屏可见区落位并保留原 `monitor_id`、`rel_x`、`rel_y` 不被覆盖，待外接屏恢复连接后自动归位。
+  - **系统消息拦截与防抖延迟恢复**：在 `IndustryWidget.nativeEvent()` 中拦截 `WM_DISPLAYCHANGE`、`WM_DPICHANGED`、`WM_SETTINGCHANGE (SPI_SETWORKAREA)` 与 `WM_POWERBROADCAST`（含系统休眠唤醒及 `RegisterPowerSettingNotification` 显示电源唤醒通知），配合 Qt 屏幕拓扑信号与 `800ms` 防抖定时器（`DISPLAY_RESTORE_DEBOUNCE_MS`），待操作系统完成多屏布局后再统一执行还原。
+  - **原生 Win32 API 定位**：Windows 下直接调用 `SetWindowPos(..., SWP_NOZORDER | SWP_NOACTIVATE)` 落位，并在跨 DPI 切换触发 `WM_DPICHANGED` 后二次校准，绕过框架边界吸附与跨屏弹回主屏问题。
+- **启动与托盘恢复流程统一**：移除 `main.py` 启动时冗余的 `widget.move(pos_x, pos_y)` 覆盖调用；切换托盘显隐、更改置顶状态及正常退出时统一复用 `restore_position()` / `save_geometry()`；`_update_min_size()` 改用当前所在显示器而非固定主屏计算可用空间。
+
 ## [1.3.6.0] - 2026-12-03
 
 ### 新增功能 (Features)
