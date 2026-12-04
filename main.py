@@ -143,19 +143,13 @@ def toggle_widget_visibility(widget: IndustryWidget) -> None:
         widget.hide()
     else:
         widget.show()
+        widget.restore_position()
         widget.raise_()
         widget.activateWindow()
 
 
 def quit_app(app: QApplication, widget: IndustryWidget) -> None:
-    if hasattr(widget, "save_callback"):
-        pos = widget.pos()
-        cfg = widget.settings
-        cfg["pos_x"] = pos.x()
-        cfg["pos_y"] = pos.y()
-        cfg["window_width"] = widget.width()
-        cfg["window_height"] = widget.height()
-        widget.save_callback(cfg)
+    widget.save_geometry()
     save_data_cache(widget)   # 持久化最后一次行业数据
     logger.info("应用退出")
     app.quit()
@@ -181,12 +175,8 @@ def main() -> None:
     settings = load_config()
     cached_data = load_data_cache()   # 可能为 None
 
-    pos_x = settings.get("pos_x", 100)
-    pos_y = settings.get("pos_y", 100)
-
     widget = IndustryWidget(settings, cached_data=cached_data)
     widget.save_callback = save_config
-    widget.move(pos_x, pos_y)
     widget.show()
 
     # ── 系统托盘 ──────────────────────────────────────────────

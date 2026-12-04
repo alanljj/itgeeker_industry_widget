@@ -10,13 +10,14 @@ ITGeekerIndustryWidget 主窗口模块
 
 import sys
 import ctypes
+from ctypes import wintypes
 import datetime
 try:
     import winreg
 except ImportError:
     winreg = None  # type: ignore[assignment]
 from PySide6.QtCore import Qt, QTimer, QPoint, QRect, QRectF
-from PySide6.QtGui import QPainter, QColor, QFont, QFontMetrics, QPen, QBrush, QPainterPath, QCursor
+from PySide6.QtGui import QPainter, QColor, QFont, QFontMetrics, QPen, QBrush, QPainterPath, QCursor, QGuiApplication
 from PySide6.QtWidgets import (
     QWidget, QMenu, QInputDialog, QDialog, QVBoxLayout, QHBoxLayout,
     QLabel, QSpinBox, QSlider, QCheckBox, QComboBox, QPushButton, QApplication,
@@ -31,6 +32,7 @@ from constants import (
     DEFAULT_WINDOW_WIDTH,
     WINDOW_MIN_WIDTH,
     WINDOW_MIN_HEIGHT,
+    DISPLAY_RESTORE_DEBOUNCE_MS,
     DEFAULT_FONT_SIZE,
     FONT_SIZE_MIN,
     FONT_SIZE_MAX,
@@ -38,6 +40,18 @@ from constants import (
     FONT_WEIGHT_OPTIONS,
 )
 from async_workers import DataFetchWorker, StockFetchWorker
+from display_manager import (
+    apply_native_window_bounds,
+    compute_relative_position,
+    compute_restored_rect,
+    enumerate_monitors,
+    find_target_monitor,
+    get_monitor_for_window,
+    get_window_physical_rect,
+    register_display_power_notification,
+    should_restore_for_win32_message,
+    unregister_power_notification,
+)
 from market_schedule import is_trading_time, get_market_status_text, format_last_fetch_time
 from logger import get_logger
 
@@ -586,6 +600,24 @@ class IndustryWidget(QWidget):
 
         self.setAttribute(Qt.WA_TranslucentBackground, True)
         self.setMouseTracking(True)
+
+        self.drag_pos: QPoint | None = None
+        self._resize_edges: str = ""
+        self._resize_start_global: QPoint | None = None
+        self._resize_start_geo: QRect | None = None
+        self._row_rects: list[tuple] = []
+
+        self._restoring_position = False
+        self._pending_target_restore = False
+        self._power_notify_handle = 0
+        self._power_notify_hwnd = 0
+        self._geometry_initialized = False
+
+        self._restore_timer = QTimer(self)
+        self._restore_timer.setSingleShot(True)
+        self._restore_timer.timeout.connect(self.restore_position)
+
+        self._connect_screen_signals()
         self.update_flags()
 
         self.timer = QTimer(self)
@@ -595,12 +627,6 @@ class IndustryWidget(QWidget):
 
         self._update_market_status()
         self._schedule_fetch()
-
-        self.drag_pos: QPoint | None = None
-        self._resize_edges: str = ""
-        self._resize_start_global: QPoint | None = None
-        self._resize_start_geo: QRect | None = None
-        self._row_rects: list[tuple] = []
 
         self._update_min_size()
         saved_w = self.settings.get("window_width")
@@ -615,14 +641,10 @@ class IndustryWidget(QWidget):
         else:
             self.update_size()
 
-        screen = QApplication.primaryScreen()
-        if screen:
-            screen_geo = screen.geometry()
-            pos_x = self.settings.get("pos_x")
-            pos_y = self.settings.get("pos_y")
-            if pos_x is not None and pos_y is not None:
-                if 0 <= pos_x < screen_geo.width() and 0 <= pos_y < screen_geo.height():
-                    self.move(pos_x, pos_y)
+        self.restore_position()
+        self._geometry_initialized = True
+        if self._pending_target_restore:
+            self._schedule_position_restore()
 
     # ── 布局度量与公共方法 ────────────────────────────────────
     def _compute_layout_metrics(self) -> dict:
@@ -669,7 +691,7 @@ class IndustryWidget(QWidget):
         min_w = WINDOW_MIN_WIDTH
         min_h = max(WINDOW_MIN_HEIGHT, m["overhead"] + self.top_n * min_row_h)
 
-        screen = QApplication.primaryScreen()
+        screen = self.screen() or QApplication.primaryScreen()
         if screen:
             avail = screen.availableGeometry()
             min_w = min(min_w, max(220, int(avail.width() * 0.85)))
@@ -689,17 +711,207 @@ class IndustryWidget(QWidget):
             max_h = max(min_h, int(avail.height() * 0.95))
         return max(min_w, min(max_w, width)), max(min_h, min(max_h, height))
 
-    def save_geometry(self) -> None:
-        if hasattr(self, "save_callback"):
-            pos = self.pos()
-            self.settings["pos_x"] = pos.x()
-            self.settings["pos_y"] = pos.y()
+    def _connect_screen_signals(self) -> None:
+        app = QGuiApplication.instance()
+        if app is not None:
+            app.screenAdded.connect(self._on_screen_topology_changed)
+            app.screenRemoved.connect(self._on_screen_topology_changed)
+            app.primaryScreenChanged.connect(self._on_screen_topology_changed)
+
+    def _disconnect_screen_signals(self) -> None:
+        app = QGuiApplication.instance()
+        if app is not None:
+            for sig in (app.screenAdded, app.screenRemoved, app.primaryScreenChanged):
+                try:
+                    sig.disconnect(self._on_screen_topology_changed)
+                except (RuntimeError, TypeError):
+                    pass
+
+    def _on_screen_topology_changed(self, *_args) -> None:
+        if not self._restoring_position:
+            self._schedule_position_restore()
+
+    def _schedule_position_restore(self, delay_ms: int = DISPLAY_RESTORE_DEBOUNCE_MS) -> None:
+        if self._restoring_position or self.drag_pos is not None or self._resize_edges:
+            return
+        self._restore_timer.start(max(1, int(delay_ms)))
+
+    def _ensure_power_notification(self) -> None:
+        if sys.platform != "win32":
+            return
+        try:
+            hwnd = int(self.winId())
+        except Exception:
+            return
+        if hwnd and hwnd != self._power_notify_hwnd:
+            if self._power_notify_handle:
+                unregister_power_notification(self._power_notify_handle)
+                self._power_notify_handle = 0
+            self._power_notify_handle = register_display_power_notification(hwnd)
+            self._power_notify_hwnd = hwnd
+
+    def nativeEvent(self, eventType, message):
+        if (
+            sys.platform == "win32"
+            and eventType == b"windows_generic_MSG"
+            and message
+            and not self._restoring_position
+            and self.drag_pos is None
+            and not self._resize_edges
+        ):
+            try:
+                msg = wintypes.MSG.from_address(int(message))
+                if should_restore_for_win32_message(msg.message, int(msg.wParam), int(msg.lParam)):
+                    self._schedule_position_restore()
+            except Exception as e:
+                logger.debug("处理 Win32 消息异常: %s", e)
+        return super().nativeEvent(eventType, message)
+
+    def _get_desired_logical_size(self) -> tuple[int, int]:
+        saved_w = self.settings.get("window_width")
+        saved_h = self.settings.get("window_height")
+        if (
+            isinstance(saved_w, (int, float))
+            and isinstance(saved_h, (int, float))
+            and saved_w > 0
+            and saved_h > 0
+        ):
+            w = max(self.minimumWidth(), int(saved_w))
+            h = max(self.minimumHeight(), int(saved_h))
+            return w, h
+        return max(self.minimumWidth(), self.width()), max(self.minimumHeight(), self.height())
+
+    def restore_position(self) -> bool:
+        """
+        根据硬件唯一标识定位目标显示器，结合相对比例坐标与目标显示器 WorkArea
+        计算绝对坐标，并通过 Win32 SetWindowPos（Windows 下）直接落位。
+        """
+        monitors = enumerate_monitors()
+        if not monitors:
+            return False
+
+        logical_w, logical_h = self._get_desired_logical_size()
+        monitor_id = self.settings.get("monitor_id")
+        device_id = self.settings.get("monitor_device_id")
+        friendly_name = self.settings.get("monitor_name")
+        is_primary = self.settings.get("monitor_is_primary")
+
+        rel_x = self.settings.get("rel_x")
+        rel_y = self.settings.get("rel_y")
+        has_rel = isinstance(rel_x, (int, float)) and isinstance(rel_y, (int, float))
+
+        target_mon = None
+        if has_rel:
+            target_mon, matched = find_target_monitor(
+                monitors,
+                monitor_id=monitor_id,
+                device_id=device_id,
+                friendly_name=friendly_name,
+                is_primary=is_primary if isinstance(is_primary, bool) else None,
+            )
+            if target_mon is None:
+                # 目标物理显示器暂未唤醒或未连接：保留原硬件标识不覆盖，临时在主屏可见区落位等待重连
+                self._pending_target_restore = True
+                target_mon = next((m for m in monitors if m.is_primary), monitors[0])
+            else:
+                self._pending_target_restore = False
+                if monitor_id != target_mon.monitor_id:
+                    self.settings["monitor_id"] = target_mon.monitor_id
+        else:
+            pos_x = self.settings.get("pos_x")
+            pos_y = self.settings.get("pos_y")
+            if isinstance(pos_x, (int, float)) and isinstance(pos_y, (int, float)):
+                target_mon = get_monitor_for_window(
+                    0,
+                    monitors=monitors,
+                    fallback_rect=(int(pos_x), int(pos_y), logical_w, logical_h),
+                )
+                if target_mon is not None:
+                    rel_x, rel_y = compute_relative_position(int(pos_x), int(pos_y), target_mon)
+                    self._pending_target_restore = False
+            if target_mon is None or not isinstance(rel_x, (int, float)) or not isinstance(rel_y, (int, float)):
+                target_mon = next((m for m in monitors if m.is_primary), monitors[0])
+                wx, wy, _, _ = target_mon.work_area
+                rel_x, rel_y = compute_relative_position(wx + 100, wy + 100, target_mon)
+                self._pending_target_restore = False
+
+        target_x, target_y, target_w, target_h = compute_restored_rect(
+            float(rel_x),
+            float(rel_y),
+            logical_w,
+            logical_h,
+            target_mon,
+        )
+
+        self._restoring_position = True
+        try:
+            if sys.platform == "win32":
+                hwnd = int(self.winId())
+                if not apply_native_window_bounds(hwnd, target_x, target_y, target_w, target_h):
+                    self.setGeometry(target_x, target_y, logical_w, logical_h)
+            else:
+                self.setGeometry(target_x, target_y, target_w, target_h)
+        finally:
+            self._restoring_position = False
+
+        logger.debug(
+            "窗口位置已恢复: monitor=%s (%s), rel=(%.4f, %.4f), rect=(%d, %d, %d, %d), pending=%s",
+            target_mon.monitor_id,
+            target_mon.device_name,
+            float(rel_x),
+            float(rel_y),
+            target_x,
+            target_y,
+            target_w,
+            target_h,
+            self._pending_target_restore,
+        )
+        return not self._pending_target_restore
+
+    def save_geometry(self, *, user_initiated: bool = False) -> None:
+        # 若因目标显示器休眠/断开而处于临时回退状态，非用户主动拖拽时不覆盖已保存的目标显示器坐标
+        if self._pending_target_restore and not user_initiated:
             self.settings["window_width"] = self.width()
             self.settings["window_height"] = self.height()
+            if hasattr(self, "save_callback"):
+                self.save_callback(self.settings)
+            return
+
+        if user_initiated:
+            self._pending_target_restore = False
+
+        hwnd = 0
+        phys_rect = None
+        if sys.platform == "win32":
+            try:
+                hwnd = int(self.winId())
+                phys_rect = get_window_physical_rect(hwnd)
+            except Exception:
+                phys_rect = None
+
+        if phys_rect is None:
+            phys_rect = (self.x(), self.y(), max(1, self.width()), max(1, self.height()))
+
+        win_x, win_y, win_w, win_h = phys_rect
+        monitor = get_monitor_for_window(hwnd, fallback_rect=(win_x, win_y, win_w, win_h))
+        if monitor is not None:
+            rel_x, rel_y = compute_relative_position(win_x, win_y, monitor)
+            self.settings["monitor_id"] = monitor.monitor_id
+            self.settings["monitor_device_id"] = monitor.device_id
+            self.settings["monitor_name"] = monitor.friendly_name
+            self.settings["monitor_is_primary"] = monitor.is_primary
+            self.settings["rel_x"] = rel_x
+            self.settings["rel_y"] = rel_y
+
+        self.settings["pos_x"] = win_x
+        self.settings["pos_y"] = win_y
+        self.settings["window_width"] = self.width()
+        self.settings["window_height"] = self.height()
+        if hasattr(self, "save_callback"):
             self.save_callback(self.settings)
 
     def save_position(self) -> None:
-        self.save_geometry()
+        self.save_geometry(user_initiated=True)
 
     def update_size(self) -> None:
         self._update_min_size()
@@ -717,6 +929,18 @@ class IndustryWidget(QWidget):
             flags |= Qt.WindowStaysOnTopHint
         self.setWindowFlags(flags)
         self.show()
+        self._ensure_power_notification()
+        if self._geometry_initialized:
+            self.restore_position()
+
+    def closeEvent(self, event) -> None:
+        self._restore_timer.stop()
+        self._disconnect_screen_signals()
+        if self._power_notify_handle:
+            unregister_power_notification(self._power_notify_handle)
+            self._power_notify_handle = 0
+            self._power_notify_hwnd = 0
+        super().closeEvent(event)
 
     # ── 异步数据获取 ──────────────────────────────────────────
     def _update_market_status(self) -> None:
@@ -1285,7 +1509,7 @@ class IndustryWidget(QWidget):
         self._resize_start_geo = None
         self.drag_pos = None
         if was_interacting:
-            self.save_geometry()
+            self.save_geometry(user_initiated=True)
 
     def leaveEvent(self, event) -> None:
         if not self._resize_edges and self.drag_pos is None:
@@ -1354,7 +1578,7 @@ class IndustryWidget(QWidget):
             self.settings["window_height"] = self.height()
 
         if hasattr(self, "save_callback"):
-            self.save_callback(self.settings)
+            self.save_geometry(user_initiated=n_changed or font_size_changed)
 
         if n_changed:
             self._schedule_fetch()
